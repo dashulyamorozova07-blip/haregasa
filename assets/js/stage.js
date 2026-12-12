@@ -9,7 +9,12 @@ const ease = x => { x = clamp(x); return x < .5 ? 4 * x * x * x : 1 - Math.pow(-
 const mix = (a, b, t) => a + (b - a) * t;
 const V3 = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
 // свет добавляется к цвету, не трогая альфу холста: свечение поверх страницы, без тёмных подложек
-const ADD = { blending: THREE.CustomBlending, blendEquation: THREE.AddEquation, blendSrc: THREE.SrcAlphaFactor, blendDst: THREE.OneFactor, blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor };
+const ADD = { blending: THREE.CustomBlending, blendEquation: THREE.AddEquation, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor, blendSrcAlpha: THREE.OneFactor, blendDstAlpha: THREE.OneFactor };
+// спрайты: цвет×альфа, альфа копится — пиксели остаются «честными» (premultiplied), иначе Safari выкидывает свечение вне стекла купола
+const ADDS = { blending: THREE.CustomBlending, blendEquation: THREE.AddEquation, blendSrc: THREE.SrcAlphaFactor, blendDst: THREE.OneFactor, blendSrcAlpha: THREE.OneFactor, blendDstAlpha: THREE.OneFactor };
+// 3D-дождь и всплески: видны только поверх стекла купола (как было в Safari, она утвердила этот спокойный дождь)
+const ONGLASS = { blending: THREE.CustomBlending, blendEquation: THREE.AddEquation, blendSrc: THREE.DstAlphaFactor, blendDst: THREE.OneFactor, blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor };
+const PMA = 'vec4 pmA(vec3 c){ c *= 1.4; return vec4(c, clamp(max(c.r, max(c.g, c.b)), 0., 1.)); }\n';
 const bez = (a, b, c, d, t) => { const u = 1 - t; return a.clone().multiplyScalar(u * u * u).addScaledVector(b, 3 * u * u * t).addScaledVector(c, 3 * u * t * t).addScaledVector(d, t * t * t); };
 
 // ---------- окружение для отражений: дождливая улица в зелёной дымке ----------
@@ -38,7 +43,7 @@ function makeRain(count) {
   }
   const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g.setAttribute('seed', new THREE.BufferAttribute(seed, 4)); g.setAttribute('endp', new THREE.BufferAttribute(end, 1));
   const u = { uTime: { value: 0 }, uUmb: { value: new THREE.Matrix4() }, uAlpha: { value: .5 }, uFloor: { value: -9 }, uCenter: { value: V3() } };
-  const m = new THREE.ShaderMaterial({ uniforms: u, transparent: true, depthWrite: false, ...ADD,
+  const m = new THREE.ShaderMaterial({ uniforms: u, transparent: true, depthWrite: false, ...ONGLASS,
     vertexShader: `attribute vec4 seed; attribute float endp; uniform float uTime; uniform mat4 uUmb; uniform vec3 uCenter; uniform float uFloor; varying float vA;
       void main(){
         float H = 8.0; float spd = 7.5 + 5.0 * seed.w;
@@ -52,7 +57,7 @@ function makeRain(count) {
         vA = under * (1. - endp * .85) * depth * (.35 + .65 * seed.w) * step(uFloor, y);
         gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.);
       }`,
-    fragmentShader: `uniform float uAlpha; varying float vA; void main(){ gl_FragColor = vec4(vec3(.78,.88,.84) * vA * uAlpha, 1.); }` });
+    fragmentShader: PMA + `uniform float uAlpha; varying float vA; void main(){ gl_FragColor = vec4(vec3(.78,.88,.84) * vA * uAlpha, 1.); }` });
   const lines = new THREE.LineSegments(g, m); lines.frustumCulled = false; lines.renderOrder = 9;
   return { lines, u };
 }
@@ -63,9 +68,9 @@ function makeSplashes(n) {
   g.setAttribute('position', new THREE.BufferAttribute(p, 3)); g.setAttribute('life', new THREE.BufferAttribute(life, 1)); g.setAttribute('sz', new THREE.BufferAttribute(sz, 1));
   const tex = (() => { const c = document.createElement('canvas'); c.width = c.height = 64; const x = c.getContext('2d'); x.strokeStyle = 'rgba(255,255,255,.9)'; x.lineWidth = 3; x.beginPath(); x.ellipse(32, 36, 22, 9, 0, 0, Math.PI * 2); x.stroke(); for (let i = 0; i < 7; i++) { const a = Math.PI + i / 6 * Math.PI; x.beginPath(); x.arc(32 + Math.cos(a) * 24, 30 + Math.sin(a) * 18, 2.2, 0, 7); x.fillStyle = 'rgba(255,255,255,.8)'; x.fill(); } return new THREE.CanvasTexture(c); })();
   const u = { uMap: { value: tex }, uPx: { value: 300 }, uAlpha: { value: 1 } };
-  const m = new THREE.ShaderMaterial({ uniforms: u, transparent: true, depthWrite: false, ...ADD,
+  const m = new THREE.ShaderMaterial({ uniforms: u, transparent: true, depthWrite: false, ...ONGLASS,
     vertexShader: `attribute float life; attribute float sz; uniform float uPx; varying float vL; void main(){ vL = life; vec4 mv = modelViewMatrix*vec4(position,1.); gl_PointSize = life > 0. ? sz * (1.4 - life) * uPx * .01 / max(.3,-mv.z) : 0.; gl_Position = projectionMatrix*mv; }`,
-    fragmentShader: `uniform sampler2D uMap; uniform float uAlpha; varying float vL; void main(){ vec4 t = texture2D(uMap, gl_PointCoord); gl_FragColor = vec4(vec3(.85,.95,.9) * t.a * vL * .55 * uAlpha, 1.); }` });
+    fragmentShader: PMA + `uniform sampler2D uMap; uniform float uAlpha; varying float vL; void main(){ vec4 t = texture2D(uMap, gl_PointCoord); gl_FragColor = vec4(vec3(.85,.95,.9) * t.a * vL * .55 * uAlpha, 1.); }` });
   const pts = new THREE.Points(g, m); pts.frustumCulled = false; pts.renderOrder = 10;
   return { pts, u, g, i: 0, n };
 }
@@ -110,7 +115,7 @@ export class Stage {
     this.ground.rotation.x = -Math.PI / 2; this.ground.visible = false; this.shift.add(this.ground);
     this.shadow = new THREE.Mesh(new THREE.PlaneGeometry(1.6, 1.0), new THREE.MeshBasicMaterial({ map: softSprite(128, [[0, 'rgba(0,0,0,.75)'], [.6, 'rgba(0,0,0,.25)'], [1, 'rgba(0,0,0,0)']]), transparent: true, depthWrite: false }));
     this.shadow.rotation.x = -Math.PI / 2; this.shadow.visible = false; this.shift.add(this.shadow);
-    this.pool = new THREE.Mesh(new THREE.PlaneGeometry(2.6, 2.6), new THREE.MeshBasicMaterial({ map: gtex, color: 0xffd9a0, transparent: true, opacity: .0, ...ADD, depthWrite: false }));
+    this.pool = new THREE.Mesh(new THREE.PlaneGeometry(2.6, 2.6), new THREE.MeshBasicMaterial({ map: gtex, color: 0xffd9a0, transparent: true, opacity: .0, ...ADDS, depthWrite: false }));
     this.pool.rotation.x = -Math.PI / 2; this.pool.visible = false; this.shift.add(this.pool);
     // героиня
     this.girl = new Heroine(modelUrl); this.shift.add(this.girl.group);

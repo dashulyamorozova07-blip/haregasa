@@ -219,10 +219,11 @@ export class World3D {
     for (const [z, n, s0, s1] of [[.25, mob ? 40 : 80, 2.6, 5], [.6, mob ? 26 : 48, 5.5, 10], [1.15, mob ? 6 : 12, 16, 32]])
       for (let i = 0; i < n; i++) D.drops.push({ x: rnd(), y: rnd(), z, s: s0 + (s1 - s0) * rnd() ** 2, ph: rnd() * 6.28, el: 1 + rnd() * .25 });
     // фактура васи: волокна + зерно
-    const w = document.createElement('canvas'); w.width = w.height = 256; const q = w.getContext('2d');
-    for (let i = 0; i < 2600; i++) { q.fillStyle = `rgba(${rnd() < .5 ? '210,240,225' : '0,10,8'},${.05 + rnd() * .06})`; q.fillRect(rnd() * 256, rnd() * 256, 1, 1); }
-    q.lineCap = 'round';
-    for (let i = 0; i < 90; i++) { const x = rnd() * 256, y = rnd() * 256, a = rnd() * 6.28, l = 6 + rnd() * 26; q.strokeStyle = `rgba(205,238,222,${.04 + rnd() * .05})`; q.lineWidth = .5 + rnd() * .6;
+    // фактура васи в двойном разрешении — чтобы на ретине волокна были чёткими, а не размытыми
+    const w = document.createElement('canvas'); w.width = w.height = 512; const q = w.getContext('2d');
+    for (let i = 0; i < 9000; i++) { q.fillStyle = `rgba(${rnd() < .5 ? '210,240,225' : '0,10,8'},${.05 + rnd() * .07})`; q.fillRect(rnd() * 512, rnd() * 512, 1, 1); }
+    q.scale(2, 2); q.lineCap = 'round';
+    for (let i = 0; i < 110; i++) { const x = rnd() * 256, y = rnd() * 256, a = rnd() * 6.28, l = 6 + rnd() * 26; q.strokeStyle = `rgba(205,238,222,${.07 + rnd() * .08})`; q.lineWidth = .45 + rnd() * .4;
       q.beginPath(); q.moveTo(x, y); q.quadraticCurveTo(x + Math.cos(a + .6) * l * .5, y + Math.sin(a + .6) * l * .5, x + Math.cos(a) * l, y + Math.sin(a) * l); q.stroke(); }
     D.washi = w;
   }
@@ -233,9 +234,11 @@ export class World3D {
     bg.addColorStop(0, '#1d3a32'); bg.addColorStop(.55, '#12261f'); bg.addColorStop(1, '#0a1713'); g.fillStyle = bg; g.fillRect(0, 0, W, H);
     // тушевой туман — медленные слои
     g.globalCompositeOperation = 'screen';
-    for (let i = 0; i < 3; i++) {
-      const x = W * (.3 + .4 * Math.sin(ts * .03 * br + i * 2.1)), y = H * (.55 + .2 * Math.cos(ts * .025 * br + i * 1.7)), r = Math.max(W, H) * (.35 + .1 * i);
-      const m = g.createRadialGradient(x, y, 0, x, y, r); m.addColorStop(0, 'rgba(70,120,104,.10)'); m.addColorStop(1, 'rgba(70,120,104,0)'); g.fillStyle = m; g.fillRect(0, 0, W, H);
+    // дымка всегда видна: размытые изумрудные пятна медленно плывут (её референс — светлее справа и внизу)
+    for (let i = 0; i < 4; i++) {
+      const x = W * (i === 0 ? .78 + .12 * Math.sin(ts * .022 * br) : .3 + .42 * Math.sin(ts * .03 * br + i * 2.1)), y = H * (i === 0 ? .72 + .12 * Math.cos(ts * .018 * br) : .55 + .22 * Math.cos(ts * .025 * br + i * 1.7)), r = Math.max(W, H) * (i === 0 ? .42 : .3 + .08 * i);
+      const al = i === 0 ? .56 : .17;
+      const m = g.createRadialGradient(x, y, 0, x, y, r); m.addColorStop(0, `rgba(72,132,108,${al})`); m.addColorStop(.55, `rgba(70,126,104,${al * .5})`); m.addColorStop(1, 'rgba(70,120,104,0)'); g.fillStyle = m; g.fillRect(0, 0, W, H);
     }
     // где зонт — там свет
     let U = window.umbXY; if (!U || !isFinite(U.x + U.y + U.r)) U = { x: W * .5, y: H * .42, r: Math.min(W, H) * .2 };
@@ -243,7 +246,7 @@ export class World3D {
     let wg = g.createRadialGradient(ux, uy + R * .15, 0, ux, uy + R * .15, R * 1.25); wg.addColorStop(0, 'rgba(255,228,184,.085)'); wg.addColorStop(.5, 'rgba(214,236,206,.04)'); wg.addColorStop(1, 'rgba(214,236,206,0)');
     g.fillStyle = wg; g.fillRect(0, 0, W, H);
     // фактура бумаги
-    g.globalCompositeOperation = 'source-over'; g.globalAlpha = a * .4; g.fillStyle = g.createPattern(D.washi, 'repeat'); g.fillRect(0, 0, W, H);
+    g.globalCompositeOperation = 'source-over'; g.globalAlpha = a * .55; { const pat = g.createPattern(D.washi, 'repeat'); if (pat.setTransform) pat.setTransform(new DOMMatrix().scale(.5)); g.fillStyle = pat; } g.fillRect(0, 0, W, H);
     // мягкий световой столб сверху — витринный свет над предметом
     g.globalAlpha = a * lightK;
     const lx = W * .5 + Math.sin(ts * .05 * br) * W * .02; const lg = g.createLinearGradient(0, 0, 0, H); lg.addColorStop(0, 'rgba(190,230,210,.06)'); lg.addColorStop(1, 'rgba(190,230,210,0)');

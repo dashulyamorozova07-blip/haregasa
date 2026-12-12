@@ -6,7 +6,10 @@ import { canopyPattern } from './botanica.js';
 
 const V3 = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
 // свет добавляется к цвету, не трогая альфу холста: свечение поверх страницы, без тёмных подложек
-const ADD = { blending: THREE.CustomBlending, blendEquation: THREE.AddEquation, blendSrc: THREE.SrcAlphaFactor, blendDst: THREE.OneFactor, blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor };
+const ADD = { blending: THREE.CustomBlending, blendEquation: THREE.AddEquation, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor, blendSrcAlpha: THREE.OneFactor, blendDstAlpha: THREE.OneFactor };
+// спрайты: цвет×альфа, альфа копится — пиксели остаются «честными» (premultiplied), иначе Safari выкидывает свечение вне стекла купола
+const ADDS = { blending: THREE.CustomBlending, blendEquation: THREE.AddEquation, blendSrc: THREE.SrcAlphaFactor, blendDst: THREE.OneFactor, blendSrcAlpha: THREE.OneFactor, blendDstAlpha: THREE.OneFactor };
+const PMA = 'vec4 pmA(vec3 c){ c *= 1.4; return vec4(c, clamp(max(c.r, max(c.g, c.b)), 0., 1.)); }\n';
 const TAU = Math.PI * 2, RIBS = 12, SECT = TAU / RIBS;
 
 // форма купола: исходные пропорции сайта (радиус 1, вершина 1.05, провис .65)
@@ -201,7 +204,7 @@ export function buildUmbrella({ env, bgTex = null, droplets = 700, quality = 1 }
     const tang = V3(-Math.sin(a) * .19, -Math.cos(a) * .23, 0).normalize();
     const out = V3(0, 0, 1);
     const led = new THREE.Mesh(new THREE.CapsuleGeometry(.0026, .009, 3, 8), ledOn); led.position.copy(c).addScaledVector(out, gripR - .0012); led.quaternion.setFromUnitVectors(V3(0, 1, 0), tang); handle.add(led);
-    const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex, color: 0xe2f4c0, transparent: true, opacity: .35, ...ADD, depthWrite: false }));
+    const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex, color: 0xe2f4c0, transparent: true, opacity: .35, ...ADDS, depthWrite: false }));
     sp.scale.setScalar(.05); sp.position.copy(led.position).addScaledVector(out, .006); handle.add(sp);
     U.leds.push(led); U.ledGlows.push(sp);
   }
@@ -244,7 +247,7 @@ export function buildUmbrella({ env, bgTex = null, droplets = 700, quality = 1 }
     uniforms: glowU, transparent: true, depthWrite: false, ...ADD, side: THREE.BackSide,
     vertexShader: `varying vec3 vL; varying vec3 vN; varying vec3 vV;
       void main(){ vL = position; vec4 mv = modelViewMatrix*vec4(position,1.); vV = -mv.xyz; vN = normalMatrix*normal; gl_Position = projectionMatrix*mv; }`,
-    fragmentShader: `uniform vec3 uColor; uniform float uStrength; uniform float uTime; varying vec3 vL; varying vec3 vN; varying vec3 vV;
+    fragmentShader: PMA + `uniform vec3 uColor; uniform float uStrength; uniform float uTime; varying vec3 vL; varying vec3 vN; varying vec3 vV;
       float h(vec3 p){ return fract(sin(dot(p, vec3(12.9898,78.233,45.164)))*43758.5453); }
       float n3(vec3 p){ vec3 i=floor(p), f=fract(p); f=f*f*(3.-2.*f);
         return mix(mix(mix(h(i),h(i+vec3(1,0,0)),f.x),mix(h(i+vec3(0,1,0)),h(i+vec3(1,1,0)),f.x),f.y),
@@ -255,12 +258,12 @@ export function buildUmbrella({ env, bgTex = null, droplets = 700, quality = 1 }
         float top = smoothstep(-1.05, .75, vL.y);              // свет рождается у купола и мягко тает вниз
         float n = n3(vL*2.3 + vec3(0., -uTime*.05, uTime*.03))*.55 + n3(vL*5.1 + uTime*.07)*.45;
         float a = body * top * (.72 + .5*n) * uStrength;
-        gl_FragColor = vec4(uColor * a * .34, 1.);
+        gl_FragColor = pmA(uColor * a * .34);
       }`,
   });
   const vol = new THREE.Mesh(new THREE.SphereGeometry(1, 48, 32), glowMat); vol.scale.set(.86, .98, .86); vol.position.y = .02; vol.renderOrder = 3; root.add(vol); U.volume = vol;
   // тёплая «подкупольная» подсветка — освещает спицы, руку и лицо
-  const halo = new THREE.Sprite(new THREE.SpriteMaterial({ map: softSprite(128, [[0, 'rgba(255,255,255,.9)'], [.4, 'rgba(255,255,255,.25)'], [1, 'rgba(255,255,255,0)']]), color: 0xffe2a8, transparent: true, ...ADD, depthWrite: false, opacity: .5 }));
+  const halo = new THREE.Sprite(new THREE.SpriteMaterial({ map: softSprite(128, [[0, 'rgba(255,255,255,.9)'], [.4, 'rgba(255,255,255,.25)'], [1, 'rgba(255,255,255,0)']]), color: 0xffe2a8, transparent: true, ...ADDS, depthWrite: false, opacity: .5 }));
   halo.position.set(0, .72, 0); halo.scale.set(1.25, .62, 1); root.add(halo); U.halo = halo;
   const light = new THREE.PointLight(0xffdfae, 2.2, 7, 1.6); light.position.set(0, .62, .05); root.add(light); U.light = light;
 
@@ -339,15 +342,15 @@ function buildWeather() {
         gl_Position = projectionMatrix * mv;
         if (vA < .002) gl_PointSize = 0.;
       }`,
-    fragmentShader: `varying float vA; varying float vK; varying float vRot;
+    fragmentShader: PMA + `varying float vA; varying float vK; varying float vRot;
       void main(){
         vec2 p = gl_PointCoord - .5; float a;
-        if (vK < .5) { a = smoothstep(.5, .0, length(p)); a = a * a; gl_FragColor = vec4(vec3(1., .88, .62) * a * vA * 1.1, 1.); return; }
-        if (vK < 1.5) { a = smoothstep(.5, .15, length(p)); gl_FragColor = vec4(vec3(.92, .96, 1.) * a * vA * .9, 1.); return; }
-        if (vK < 2.5) { a = smoothstep(.06, .0, abs(p.x)) * smoothstep(.5, .1, abs(p.y)); gl_FragColor = vec4(vec3(1., .9, .72) * a * vA * .75, 1.); return; }
+        if (vK < .5) { a = smoothstep(.5, .0, length(p)); a = a * a; gl_FragColor = pmA(vec3(1., .88, .62) * a * vA * 1.1); return; }
+        if (vK < 1.5) { a = smoothstep(.5, .15, length(p)); gl_FragColor = pmA(vec3(.92, .96, 1.) * a * vA * .9); return; }
+        if (vK < 2.5) { a = smoothstep(.06, .0, abs(p.x)) * smoothstep(.5, .1, abs(p.y)); gl_FragColor = pmA(vec3(1., .9, .72) * a * vA * .75); return; }
         vec2 q = vec2(p.x * cos(vRot) - p.y * sin(vRot), p.x * sin(vRot) + p.y * cos(vRot));
         a = smoothstep(.05, .0, abs(q.y + .08 * sin(q.x * 6.))) * smoothstep(.5, .05, abs(q.x));
-        gl_FragColor = vec4(vec3(.86, .96, .9) * a * vA * .7, 1.);
+        gl_FragColor = pmA(vec3(.86, .96, .9) * a * vA * .7);
       }`,
   });
   const points = new THREE.Points(g, mat); points.frustumCulled = false; points.renderOrder = 4;

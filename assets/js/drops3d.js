@@ -69,8 +69,9 @@ export class Drops3D {
     let sd = 11; const rnd = () => (sd = (sd * 16807) % 2147483647) / 2147483647;
     this.D = [];
     for (let i = 0; i < n; i++) {
-      const dist = 3.2 + Math.pow(rnd(), .8) * 17; // расстояние от камеры
-      const s = (.022 + .05 * Math.pow(rnd(), 2.2)) * (.7 + dist * .05);
+      // глубина: несколько крупных капель совсем близко, остальные — дальше и мельче (уходят в дымку)
+      const near = i % 9 === 0, dist = near ? 3.4 + rnd() * 2.6 : 4.5 + Math.pow(rnd(), .8) * 16; // расстояние от камеры
+      const s = near ? .05 + .035 * rnd() : (.022 + .05 * Math.pow(rnd(), 2.2)) * (.7 + dist * .05);
       this.D.push({ x: rnd() - .5, y: rnd(), z: 10 - dist, s, el: 1.04 + rnd() * .12, ph: rnd() * 6.28, sp: .015 + rnd() * .03 });
     }
     this.m4 = new THREE.Matrix4(); this.q = new THREE.Quaternion(); this.e = new THREE.Euler(); this.p = new THREE.Vector3(); this.sc = new THREE.Vector3();
