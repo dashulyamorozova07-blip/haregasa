@@ -275,6 +275,42 @@ function buildCoat(vrm, mat, toggleMat, cordMat) {
   return { mesh, toggles: out };
 }
 
+// ---------- объём девушки: рефлексы и мягкие тени (только материалы девушки) ----------
+const GFX = { uWarmK: { value: 1 }, uCoolK: { value: 1 }, uWarmCol: { value: new THREE.Color(1.0, .70, .40) }, uCoolCol: { value: new THREE.Color(.26, .58, .46) } };
+function volumeFx(mat, { warm = .2, cool = .28, lift = 0, extra = '', under = 0, floor = 0 } = {}) {
+  mat.onBeforeCompile = sh => {
+    Object.assign(sh.uniforms, GFX);
+    sh.fragmentShader = sh.fragmentShader.replace('void main() {', 'uniform float uWarmK; uniform float uCoolK; uniform vec3 uWarmCol; uniform vec3 uCoolCol;\nvoid main() {')
+      .replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
+        { vec3 gN = normalize(normal); vec3 gV = normalize(vViewPosition);
+          float gF = pow(1.0 - clamp(dot(gN, gV), 0.0, 1.0), 2.4);
+          vec3 gUp = normalize((viewMatrix * vec4(0., 1., 0., 0.)).xyz);
+          float gU = clamp(dot(gN, gUp) * .6 + .4, 0., 1.); gU *= gU;
+          // тёплый рефлекс от зонта сверху, мягко приподнятые тени, холодный зеленоватый контур по краю силуэта
+          reflectedLight.indirectDiffuse += diffuseColor.rgb * (uWarmCol * gU * ${warm.toFixed(3)} * uWarmK + vec3(${lift.toFixed(3)}));
+          totalEmissiveRadiance += uCoolCol * gF * ${cool.toFixed(3)} * uCoolK * .22;
+          // контактные тени: нижние стороны (подбородок, под волосами, воротник, низ складок) темнее; «пол» убирает провалы в абсолютный чёрный
+          float gDn = clamp(-dot(gN, gUp), 0.0, 1.0);
+          reflectedLight.directDiffuse *= 1.0 - ${under.toFixed(3)} * gDn; reflectedLight.indirectDiffuse *= 1.0 - ${under.toFixed(3)} * gDn * .8;
+          totalEmissiveRadiance += vec3(.9, 1.0, .95) * ${floor.toFixed(4)} * (.55 + .45 * gU);
+          ${extra} }`);
+  };
+  mat.customProgramCacheKey = () => 'gfx' + warm + cool + lift + extra + under + floor;
+  return mat;
+}
+function foldTexture(size = 256) { // низкочастотные мягкие складки + ворс
+  const c = document.createElement('canvas'); c.width = c.height = size; const g = c.getContext('2d'); const id = g.createImageData(size, size), d = id.data;
+  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) { const u = x / size * 6.2832, v = y / size * 6.2832;
+    const f = Math.sin(u * 2 + Math.sin(v * 1.3) * 1.4) * .5 + Math.sin(v * 3 + u * .7 + 1.7) * .35 + Math.sin((u + v) * 2.3) * .25, n = (Math.random() - .5) * .18;
+    const i = (y * size + x) * 4; d[i] = d[i + 1] = d[i + 2] = Math.max(0, Math.min(255, 128 + (f + n) * 55)); d[i + 3] = 255; }
+  g.putImageData(id, 0, 0); const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; return t;
+}
+function skinNoise(size = 256) { // еле заметная пористость, убирает «пластик»
+  const c = document.createElement('canvas'); c.width = c.height = size; const g = c.getContext('2d'); const id = g.createImageData(size, size), d = id.data;
+  for (let i = 0; i < size * size; i++) { const v = 128 + (Math.random() - .5) * 70; d[i * 4] = d[i * 4 + 1] = d[i * 4 + 2] = v; d[i * 4 + 3] = 255; }
+  g.putImageData(id, 0, 0); const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; return t;
+}
+
 // ---------- материалы ----------
 function convertMaterials(vrm, env) {
   const woolBump = woolTexture();
@@ -289,22 +325,26 @@ function convertMaterials(vrm, env) {
     const base = { map, color: col, transparent, alphaTest, side: m.side, depthWrite: m.depthWrite !== false, envMap: env, envMapIntensity: .55 };
     let out;
     if (/Face_00_SKIN|Body_00_SKIN/.test(name)) {
-      out = new THREE.MeshPhysicalMaterial({ ...base, color: new THREE.Color(0xe9d3c6), roughness: .58, sheen: .35, sheenRoughness: .6, sheenColor: new THREE.Color(0xffd0c0), envMapIntensity: .35 });
-      out.onBeforeCompile = sh => { // мягкое подповерхностное рассеяние: высветляем терминатор
-        sh.fragmentShader = sh.fragmentShader.replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
-          reflectedLight.indirectDiffuse += diffuseColor.rgb * vec3(0.10,0.045,0.035);`);
-      };
+      const sb = skinNoise(); sb.repeat.set(26, 26);
+      out = new THREE.MeshPhysicalMaterial({ ...base, color: new THREE.Color(0xe9d3c6), roughness: .52, sheen: .5, sheenRoughness: .5, sheenColor: new THREE.Color(0xffc9b4), envMapIntensity: .38, bumpMap: sb, bumpScale: .12 });
+      volumeFx(out, { warm: .4, cool: .5, lift: .085, under: .16, extra: 'reflectedLight.indirectDiffuse += diffuseColor.rgb * vec3(0.16, 0.065, 0.045) * (1.0 - abs(dot(gN, gV))); reflectedLight.directSpecular *= .7;' }); // подповерхностное рассеяние на терминаторе
     } else if (/HAIR_02/.test(name)) { out = new THREE.MeshBasicMaterial(); out.visible = false; }
     else if (/HAIR/.test(name)) {
-      out = new THREE.MeshPhysicalMaterial({ ...base, color: 0x2a2220, roughness: .42, sheen: .6, sheenRoughness: .35, sheenColor: new THREE.Color(0x6b5a50), envMapIntensity: .8 });
+      out = new THREE.MeshPhysicalMaterial({ ...base, color: 0x2e2623, roughness: .56, sheen: .35, sheenRoughness: .5, sheenColor: new THREE.Color(0x5a4c44), envMapIntensity: .42 });
+      volumeFx(out, { warm: .45, cool: .45, lift: .03, under: .22, floor: .010, extra: `
+            // мягкий «пряди-по-направлению» блик вдоль волос и глубина между прядями
+            float hs = .62 + .38 * sin(vMapUv.x * 520.0 + vMapUv.y * 38.0); float hs2 = .8 + .2 * sin(vMapUv.x * 210.0 - vMapUv.y * 17.0);
+            float ring = smoothstep(.15, .48, gU) * smoothstep(.95, .62, gU);
+            totalEmissiveRadiance += vec3(.9, .72, .55) * ring * hs * hs2 * .05;
+            reflectedLight.indirectDiffuse *= .86 + .14 * hs; reflectedLight.directDiffuse *= .9 + .1 * hs2;` });
     } else if (/Tops/.test(name)) {
-      out = new THREE.MeshStandardMaterial({ ...base, roughness: .92, envMapIntensity: .3 }); // родная толстовка VRoid (пальто убрано по просьбе Дарьи)
+      const fb = foldTexture(); fb.repeat.set(3, 3); out = new THREE.MeshPhysicalMaterial({ ...base, roughness: .9, envMapIntensity: .32, bumpMap: fb, bumpScale: 1.7, sheen: .8, sheenRoughness: .55, sheenColor: new THREE.Color(0x56625f) }); volumeFx(out, { warm: .6, cool: .8, lift: .04, under: .2, floor: .011 }); // родная толстовка VRoid (пальто убрано по просьбе Дарьи)
     } else if (/Bottoms/.test(name)) {
-      out = new THREE.MeshStandardMaterial({ ...base, roughness: .9, envMapIntensity: .3 }); // родной низ VRoid
+      const sbm = foldTexture(); sbm.repeat.set(2, 3); out = new THREE.MeshPhysicalMaterial({ ...base, map: null, color: new THREE.Color(0x111213), roughness: .88, envMapIntensity: .3, bumpMap: sbm, bumpScale: 2.0, sheen: 1.0, sheenRoughness: .5, sheenColor: new THREE.Color(0x56625f) }); volumeFx(out, { warm: .85, cool: .8, lift: .05, under: .3, floor: .013 }); // родной низ VRoid: сплошной чёрный, без светлой полосы по подолу (просьба Дарьи)
     } else if (/Shoes/.test(name)) {
       out = new THREE.MeshStandardMaterial({ ...base, roughness: .5, envMapIntensity: .6 });
     } else if (/EYE|FACE/.test(name)) {
-      out = new THREE.MeshBasicMaterial({ map, transparent, alphaTest: m.alphaTest || 0, depthWrite: m.depthWrite !== false, side: m.side, color: col.clone().multiply(new THREE.Color(/EyeWhite/.test(name) ? 0xc9c4bf : /Highlight/.test(name) ? 0x9a9a9a : 0xd8d0ca)) });
+      out = new THREE.MeshBasicMaterial({ map, transparent, alphaTest: m.alphaTest || 0, depthWrite: m.depthWrite !== false, side: m.side, color: col.clone().multiply(new THREE.Color(/EyeWhite/.test(name) ? 0xc9c4bf : /Highlight/.test(name) ? 0xd2d2d2 : 0xd8d0ca)) });
     } else out = new THREE.MeshStandardMaterial({ ...base, roughness: .8 });
     out.name = name; return out;
   };
@@ -339,7 +379,7 @@ export class Heroine {
       const vrm = gltf.userData.vrm; this.vrm = vrm;
       VRMUtils.removeUnnecessaryVertices(gltf.scene); VRMUtils.removeUnnecessaryJoints(gltf.scene);
       VRMUtils.rotateVRM0(vrm);
-      convertMaterials(vrm, env);
+      try { convertMaterials(vrm, env); } catch (err) { console.warn('girl materials', err); }
       vrm.scene.scale.setScalar(this.scale);
       this.group.add(vrm.scene);
       const hum = vrm.humanoid; this.hum = hum;
@@ -373,11 +413,11 @@ export class Heroine {
     for (const n of Object.keys(this.hum.humanBones)) { const b = N(n); if (b) b.quaternion.identity(); }
     const br = Math.sin(t * 2 * Math.PI / 4.6) * reduce;                // дыхание ~13 вдохов в минуту
     const sway = Math.sin(t * 2 * Math.PI / 7.3) * reduce * (1 + 1.4 * (p.sway || 0));               // покачивание
-    const shift = Math.sin(t * 2 * Math.PI / 11.0 + .7) * reduce;        // перенос веса
+    const shift = 0;        // ноги стоят прямо и неподвижно (просьба Дарьи): без переноса веса
     const lean = p.lean || 0;
     const hips = N('hips'); if (!this.hip0) this.hip0 = hips.position.clone();
     hips.position.set(this.hip0.x + .010 * shift + .02 * lean, this.hip0.y - .004 * Math.abs(shift), this.hip0.z);
-    hips.rotation.set(0, .05 * lean, -.012 * shift - .012 * sway * (p.sway || 0));
+    hips.rotation.set(0, .05 * lean, 0); // таз не качается: ноги неподвижны
     N('spine').rotation.set(.012 * br - .02 * lean, .06 * lean, .009 * sway + .05 * lean);
     N('chest').rotation.set(.018 * br, .04 * lean, .006 * sway);
     const uc = N('upperChest'); if (uc) uc.rotation.set(.012 * br, 0, 0);

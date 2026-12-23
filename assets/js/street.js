@@ -327,6 +327,11 @@ export class Street {
     g.save(); // цвет уже «запечён» в кадры (Safari не всегда поддерживает ctx.filter)
     g.globalAlpha = a; g.drawImage(im, ox, oy, w, h);
     if (u > .004 && im1 !== im) { g.globalAlpha = a * u; g.drawImage(im1, ox, oy, w, h); }
+    if (W < 701) { // на телефоне фонарь попадает ровно под строку «Своё небо…» — гасим его, чтобы буквы не терялись
+      const R = 46 * sc; g.globalAlpha = a; g.translate(ox + 776 * sc, oy + 272 * sc); g.scale(1, .5);
+      const L = g.createRadialGradient(0, 0, 0, 0, 0, R); L.addColorStop(0, 'rgba(66,112,99,.97)'); L.addColorStop(.62, 'rgba(66,112,99,.94)'); L.addColorStop(1, 'rgba(66,112,99,0)');
+      g.fillStyle = L; g.fillRect(-R, -R, R * 2, R * 2);
+    }
     g.restore(); return true;
   }
   loadSeq07() { if (this.seq) return; const N = 16, base = new URL('../plates/c07seq/', import.meta.url).href; this.seq = { N, im: [], ok: 0 };

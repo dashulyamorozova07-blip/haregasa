@@ -249,8 +249,8 @@ export class World3D {
     g.globalCompositeOperation = 'source-over'; g.globalAlpha = a * .55; { const pat = g.createPattern(D.washi, 'repeat'); if (pat.setTransform) pat.setTransform(new DOMMatrix().scale(.5)); g.fillStyle = pat; } g.fillRect(0, 0, W, H);
     // мягкий световой столб сверху — витринный свет над предметом
     g.globalAlpha = a * lightK;
-    const lx = W * .5 + Math.sin(ts * .05 * br) * W * .02; const lg = g.createLinearGradient(0, 0, 0, H); lg.addColorStop(0, 'rgba(190,230,210,.06)'); lg.addColorStop(1, 'rgba(190,230,210,0)');
-    g.fillStyle = lg; g.beginPath(); g.moveTo(lx - W * .08, 0); g.lineTo(lx + W * .08, 0); g.lineTo(lx + W * .3, H); g.lineTo(lx - W * .3, H); g.fill();
+    const lx = W * .5 + Math.sin(ts * .05 * br) * W * .02; const lg = g.createLinearGradient(0, 0, 0, H); lg.addColorStop(0, 'rgba(190,230,210,.075)'); lg.addColorStop(1, 'rgba(190,230,210,0)');
+    g.fillStyle = lg; g.beginPath(); const wk = W < H * .9 ? 2.3 : 1.45; g.moveTo(lx - W * .08 * wk, 0); g.lineTo(lx + W * .08 * wk, 0); g.lineTo(lx + W * .3 * wk, H); g.lineTo(lx - W * .3 * wk, H); g.fill();
     // виньетка — края уходят в глубину
     const vg = g.createRadialGradient(W * .5, H * .5, Math.min(W, H) * .35, W * .5, H * .5, Math.max(W, H) * .75); vg.addColorStop(0, 'rgba(4,12,10,0)'); vg.addColorStop(1, 'rgba(4,12,10,.45)');
     g.globalCompositeOperation = 'source-over'; g.globalAlpha = a; g.fillStyle = vg; g.fillRect(0, 0, W, H);

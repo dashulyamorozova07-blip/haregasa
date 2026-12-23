@@ -194,7 +194,7 @@ export class Stage {
 
     const take = st.take || 0, c7 = st.c7;
     this.U.canopy.position.y = st.spread * .55;
-    this.U.setCharge(st.charge ?? 1, st.t);
+    this.U.setCharge(Math.max(st.charge ?? 1, Math.min(1, (st.take || 0) * 5)), st.t); // в 07 зонт заряжен: батарея на ручке горит
 
     // ---------- зонт и героиня ----------
     const umb = this.umbPivot, girl = this.girl, tsec = st.t * .001;

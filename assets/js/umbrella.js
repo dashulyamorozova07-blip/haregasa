@@ -9,6 +9,8 @@ const V3 = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z);
 const ADD = { blending: THREE.CustomBlending, blendEquation: THREE.AddEquation, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor, blendSrcAlpha: THREE.OneFactor, blendDstAlpha: THREE.OneFactor };
 // спрайты: цвет×альфа, альфа копится — пиксели остаются «честными» (premultiplied), иначе Safari выкидывает свечение вне стекла купола
 const ADDS = { blending: THREE.CustomBlending, blendEquation: THREE.AddEquation, blendSrc: THREE.SrcAlphaFactor, blendDst: THREE.OneFactor, blendSrcAlpha: THREE.OneFactor, blendDstAlpha: THREE.OneFactor };
+// погода: honest premultiplied «over» — золотое солнце остаётся золотым на зелёном фоне, а не белеет, как при сложении
+const OVER = { blending: THREE.CustomBlending, blendEquation: THREE.AddEquation, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor, blendSrcAlpha: THREE.OneFactor, blendDstAlpha: THREE.OneMinusSrcAlphaFactor };
 const PMA = 'vec4 pmA(vec3 c){ c *= 1.4; return vec4(c, clamp(max(c.r, max(c.g, c.b)), 0., 1.)); }\n';
 const TAU = Math.PI * 2, RIBS = 12, SECT = TAU / RIBS;
 
@@ -38,6 +40,27 @@ export function softSprite(size = 128, stops = [[0, 'rgba(255,255,255,1)'], [.35
   g.fillStyle = gr; g.fillRect(0, 0, size, size); const t = new THREE.CanvasTexture(c); return t;
 }
 
+// объём материалов зонта: контактные тени в местах стыков, мягкий терминатор, передние спицы светлее задних
+function depthFx(mat, { ys = [], w = .03, k = .35, depth = false, edge = 0 } = {}) {
+  const prev = mat.onBeforeCompile;
+  mat.onBeforeCompile = sh => {
+    if (prev) prev(sh);
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying float vOY; varying float vDz;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvOY = position.y; vDz = -(modelViewMatrix * vec4(position, 1.)).z + (modelViewMatrix * vec4(0., .3, 0., 1.)).z;');
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vOY; varying float vDz;')
+      .replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
+        { float cAO = 1.0;
+          ${ys.map(y => `cAO *= 1.0 - ${k.toFixed(3)} * exp(-pow((vOY - (${y.toFixed(4)})) / ${w.toFixed(4)}, 2.0));`).join('\n')}
+          float gE = ${edge.toFixed(3)} > 0.0 ? mix(1.0 - ${edge.toFixed(3)}, 1.0, smoothstep(0.0, 0.85, abs(dot(normalize(normal), normalize(vViewPosition))))) : 1.0;
+          float gD = ${depth ? '1.0' : '0.0'} > 0.5 ? 1.08 - .30 * smoothstep(-.45, .75, vDz) : 1.0;
+          float gM = cAO * gE * gD;
+          reflectedLight.directDiffuse *= mix(1.0, gM, .8); reflectedLight.indirectDiffuse *= gM;
+          reflectedLight.directSpecular *= mix(1.0, gM, .6); reflectedLight.indirectSpecular *= mix(1.0, gM, .85); }`);
+  };
+  mat.customProgramCacheKey = () => 'dfx' + ys.join(',') + w + k + depth + edge;
+  return mat;
+}
+
 export function buildUmbrella({ env, bgTex = null, droplets = 700, quality = 1 } = {}) {
   const root = new THREE.Group();          // локальные координаты зонта (как в исходной модели)
   const canopy = new THREE.Group(), frame = new THREE.Group(), handle = new THREE.Group();
@@ -58,8 +81,8 @@ export function buildUmbrella({ env, bgTex = null, droplets = 700, quality = 1 }
   const glassU = { uPat: { value: canopyPattern() }, uInk: { value: new THREE.Color(0x2d6650) }, uBg: { value: bgTex }, uRes: { value: new THREE.Vector2(1, 1) }, uHasBg: { value: bgTex ? 1 : 0 }, uWet: { value: 1 }, uTime: { value: 0 }, uWarm: { value: 0 }, uWarmCol: { value: new THREE.Color(0xffe6b8) } };
   U.uniforms.glass = glassU;
   const glass = new THREE.MeshPhysicalMaterial({
-    color: 0xe4f2ea, metalness: 0, roughness: .06, transparent: true, side: THREE.DoubleSide, depthWrite: false,
-    envMap: env, envMapIntensity: .75, clearcoat: .6, clearcoatRoughness: .04, specularIntensity: .7, ior: 1.49,
+    color: 0xdcede4, metalness: 0, roughness: .075, transparent: true, side: THREE.DoubleSide, depthWrite: false,
+    envMap: env, envMapIntensity: .9, clearcoat: .75, clearcoatRoughness: .04, specularIntensity: .8, ior: 1.49,
   });
   glass.onBeforeCompile = sh => {
     Object.assign(sh.uniforms, glassU);
@@ -72,18 +95,33 @@ export function buildUmbrella({ env, bgTex = null, droplets = 700, quality = 1 }
       float fres = pow(1.0 - ndv, 2.6);
       // сварные швы и лёгкая мутность ПВХ ближе к кромке
       float seam = smoothstep(0.035, 0.0, abs(fract(vUvG.x) - 0.5) - 0.465);
-      float haze = 0.035 + 0.05 * smoothstep(0.55, 1.0, vUvG.y);
-      vec3 col = outgoingLight;
+      float haze = 0.02 + 0.04 * smoothstep(0.55, 1.0, vUvG.y);
+      vec3 col = outgoingLight * vec3(.52, .6, .56);   // без молочной заливки: цвет даёт фон, отражения и блики
       float alpha = clamp(haze + 0.5 * fres + 0.16 * seam, 0.0, 0.85);
       if (uHasBg > 0.5) {
         // преломление: фон сдвигается по нормали — купол работает как линза
         vec2 suv = gl_FragCoord.xy / uRes;
         vec2 off = normal.xy * (0.028 + 0.05 * fres);
         vec3 bg = vec3(texture2D(uBg, suv + off * 1.03).r, texture2D(uBg, suv + off).g, texture2D(uBg, suv + off * 0.97).b);
-        float refr = 0.22 + 0.25 * fres;
+        float refr = 0.16 + 0.26 * fres;
         col = mix(col, bg * vec3(0.93, 1.0, 0.96) * 1.04, refr * (1.0 - fres * 0.5));
         alpha = max(alpha, refr);
       }
+      // мягкие блики по изгибу каждой секции купола и усиленное отражение по краю (Френель)
+      { vec3 Nn = normalize(normal); if (!gl_FrontFacing) Nn = -Nn;
+        vec3 Rv = reflect(-Vd, Nn);                                   // отражение меняется вместе с углом обзора
+        float front = gl_FrontFacing ? 1.0 : 0.42;                    // дальняя стенка мягче и менее контрастная
+        float secB = smoothstep(.12, .5, fract(vUvG.x)) * smoothstep(.88, .5, fract(vUvG.x)); float curv = 1.0 - vUvG.y * .55;
+        float skyT = smoothstep(-.25, .95, Rv.y); vec3 skyC = mix(vec3(.30, .48, .43), vec3(.88, .97, .93), skyT);   // зеленоватый низ → светлое небо
+        float sb = pow(max(dot(Rv, normalize(vec3(.35, .82, .45))), 0.), 16.0), sb2 = pow(max(dot(Rv, normalize(vec3(-.55, .55, .62))), 0.), 28.0);
+        float hl = (sb * .22 + sb2 * .13) * (.45 + .55 * secB) * front;  // вытянутые блики, повторяющие изгиб секций
+        col += skyC * pow(fres, 1.7) * .34 * front;                    // Френель: отражение по краям
+        col += vec3(.90, .98, .94) * hl;
+        col += vec3(.80, .92, .86) * secB * curv * (.04 + .06 * pow(1.0 - ndv, 2.0)) * front;
+        col += vec3(.45, .76, .66) * pow(fres, 1.8) * .10 * front;      // холодный зеленоватый рефлекс окружения снаружи
+        if (!gl_FrontFacing) col += uWarmCol * uWarm * .12 * (.6 + .4 * ndv);   // тёплый отсвет на внутренней стороне
+        float gray = dot(col, vec3(.333)); col = mix(col, vec3(gray) * vec3(.94, 1.0, .97), gl_FrontFacing ? 0.0 : .22);
+        alpha = clamp(alpha + hl * .55 + pow(fres, 1.7) * .08 * front, 0.0, 0.9); }
       col += seam * vec3(0.10, 0.12, 0.11);
       // солнце под куполом: матовый ПВХ светится изнутри тёплым, ярче к центру, мягче к кромке
       float inner = uWarm * (0.85 - 0.35 * smoothstep(0.0, 1.0, vUvG.y)) * (0.8 + 0.2 * ndv);
@@ -112,6 +150,7 @@ export function buildUmbrella({ env, bgTex = null, droplets = 700, quality = 1 }
   const steel = new THREE.MeshStandardMaterial({ color: 0xa7b3ad, metalness: .92, roughness: .28, envMap: env, envMapIntensity: 1.2 });
   const darkSteel = new THREE.MeshStandardMaterial({ color: 0x6f7b76, metalness: .9, roughness: .34, envMap: env, envMapIntensity: 1 });
   const ivory = new THREE.MeshPhysicalMaterial({ color: 0xe8eee6, roughness: .3, clearcoat: .6, envMap: env, envMapIntensity: .9 });
+  depthFx(steel, { depth: true }); depthFx(darkSteel, { depth: true }); depthFx(ivory, { depth: true });
   const runnerY = .34;
   for (let k = 0; k < RIBS; k++) {
     const a = k * SECT, pts = [];
@@ -167,13 +206,16 @@ export function buildUmbrella({ env, bgTex = null, droplets = 700, quality = 1 }
     const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.wrapS = t.wrapT = THREE.RepeatWrapping; return t;
   })();
   const walnut = new THREE.MeshPhysicalMaterial({ map: wood, roughness: .42, clearcoat: .8, clearcoatRoughness: .25, envMap: env, envMapIntensity: .6 });
+  depthFx(walnut, { ys: [.08, -.08], w: .022, k: .42, edge: .2 });
   const brass = new THREE.MeshStandardMaterial({ color: 0xd2b06a, metalness: 1, roughness: .26, envMap: env, envMapIntensity: 1.3 });
+  depthFx(brass, { edge: .1 });
   U.brass = brass;
   const gripR = .046;
   // ореховая вставка между латунными кольцами
   const coll = new THREE.Mesh(new THREE.CylinderGeometry(.044, .044, .16, 40, 1), walnut); coll.position.y = -.70; handle.add(coll);
   for (const y of [-.62, -.78]) { handle.add(lathe([[.0125, -.008], [.047, -.008], [.049, -.004], [.049, .004], [.047, .008], [.0125, .008]], brass, y)); }
   // нефритовая ручка — одна непрерывная трубка: прямой участок и J-изгиб, со скруглённым торцом
+  depthFx(jade, { ys: [-.786], w: .03, k: .32, edge: .12 });
   const hook = [V3(0, -.786, 0), V3(0, -.86, 0), V3(0, -.94, 0), V3(0, -1.01, 0)];
   for (let i = 1; i <= 40; i++) { const a = i / 40 * Math.PI; hook.push(V3(-.19 + .19 * Math.cos(a), -1.06 - .23 * Math.sin(a) + .0, 0)); }
   hook.splice(4, 0, V3(0, -1.045, 0));
@@ -193,7 +235,7 @@ export function buildUmbrella({ env, bgTex = null, droplets = 700, quality = 1 }
   handle.add(new THREE.Mesh(hg, jade));
   U.gripR = gripR; U.gripY = -.90; U.hook = hook;
   const enamel = new THREE.MeshPhysicalMaterial({ color: 0xf1efe8, roughness: .32, metalness: 0, clearcoat: .8, clearcoatRoughness: .18, envMap: env, envMapIntensity: .9 });
-  U.enamel = enamel; shaft.material = enamel; shaft2.material = enamel; ferrule.material = enamel;
+  U.enamel = enamel; shaft.material = depthFx(enamel.clone(), { ys: [.53, -.53], w: .05, k: .3, depth: true, edge: .16 }); shaft2.material = depthFx(enamel.clone(), { ys: [.38, -.38], w: .05, k: .3, depth: true, edge: .16 }); ferrule.material = enamel;
   // световой индикатор — тонкая инкрустированная полоска на внешней стороне дуги
   const ledOn = new THREE.MeshStandardMaterial({ color: 0xf4fae6, emissive: 0xe6f6c4, emissiveIntensity: 1.6, roughness: .3 });
   const ledOff = new THREE.MeshStandardMaterial({ color: 0x9bb89f, emissive: 0x0, roughness: .35 });
@@ -219,7 +261,13 @@ export function buildUmbrella({ env, bgTex = null, droplets = 700, quality = 1 }
 
   // ---------- капли воды на куполе ----------
   if (droplets) {
-    const dropMat = new THREE.MeshPhysicalMaterial({ color: 0xf4fbf6, roughness: .02, metalness: 0, transparent: true, opacity: .34, envMap: env, envMapIntensity: 2.2, clearcoat: 1, depthWrite: false, specularIntensity: 1 });
+    const dropMat = new THREE.MeshPhysicalMaterial({ color: 0xf4fbf6, roughness: .02, metalness: 0, transparent: true, opacity: .4, envMap: env, envMapIntensity: 2.2, clearcoat: 1, depthWrite: false, specularIntensity: 1 });
+    dropMat.onBeforeCompile = sh => { sh.uniforms.uBg = glassU.uBg; sh.uniforms.uRes = glassU.uRes; sh.uniforms.uHasBg = glassU.uHasBg; sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nuniform sampler2D uBg; uniform vec2 uRes; uniform float uHasBg;').replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
+      if (uHasBg > .5) { vec2 dUv = gl_FragCoord.xy / uRes; vec3 dBg = texture2D(uBg, dUv - normalize(normal).xy * .045).rgb; totalEmissiveRadiance += dBg * .38; } // линза: перевёрнутое, чуть искажённое окружение
+      { vec3 dN = normalize(normal); float dF = pow(1.0 - abs(dot(dN, normalize(vViewPosition))), 2.4); float dB = clamp(-dN.y, 0.0, 1.0);
+        reflectedLight.indirectDiffuse *= 1.0 - .22 * dB;                              // тёмный нижний край — преломление
+        reflectedLight.indirectSpecular += vec3(.55, .72, .66) * dF * .30;             // мягкий ободок
+        reflectedLight.directSpecular += vec3(.7, .85, .78) * dB * (.4 + dF) * .09; }`); };
     const dg = new THREE.SphereGeometry(1, 10, 6, 0, TAU, 0, Math.PI / 2);
     const inst = new THREE.InstancedMesh(dg, dropMat, droplets); inst.renderOrder = 7;
     const m4 = new THREE.Matrix4(), q4 = new THREE.Quaternion(), s4 = V3();
@@ -315,7 +363,7 @@ function buildWeather() {
   const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(N * 3), 3)); g.setAttribute('seed', new THREE.BufferAttribute(seed, 4)); g.setAttribute('kind', new THREE.BufferAttribute(kind, 1));
   const u = { uTime: { value: 0 }, uW: { value: new THREE.Vector4(1, 0, 0, 0) }, uAlpha: { value: 1 }, uPx: { value: 300 } };
   const mat = new THREE.ShaderMaterial({
-    uniforms: u, transparent: true, depthWrite: false, ...ADD,
+    uniforms: u, transparent: true, depthWrite: false, ...OVER,
     vertexShader: `attribute vec4 seed; attribute float kind; uniform float uTime; uniform vec4 uW; uniform float uPx; uniform float uAlpha;
       varying float vA; varying float vK; varying float vRot;
       void main(){
@@ -324,7 +372,7 @@ function buildWeather() {
         float r = sqrt(seed.x) * .86; float a = seed.y * 6.2832; float y; float sz;
         if (kind < .5) {           // солнечные пылинки: медленный дрейф и мерцание
           a += uTime * .04 * (seed.w - .5); y = .82 - fract(seed.z + uTime * .006) * 3.1 + .04 * sin(uTime * .7 + seed.w * 9.); r *= 1. + max(0., -y) * .32;
-          sz = 2.0 + 3.0 * seed.w; w *= .55 + .45 * sin(uTime * (1.5 + seed.w * 2.) + seed.x * 30.);
+          sz = 1.9 + 2.8 * seed.w; w *= .55 + .45 * sin(uTime * (1.5 + seed.w * 2.) + seed.x * 30.);
         } else if (kind < 1.5) {   // снег: мягкие хлопья с покачиванием
           y = .8 - fract(seed.z + uTime * (.045 + .03 * seed.w)) * 1.95; r += .03 * sin(uTime * 1.1 + seed.w * 12.); a += .25 * sin(uTime * .3 + seed.z * 6.);
           sz = 3.0 + 5.0 * seed.w * seed.w;
@@ -345,7 +393,7 @@ function buildWeather() {
     fragmentShader: PMA + `varying float vA; varying float vK; varying float vRot;
       void main(){
         vec2 p = gl_PointCoord - .5; float a;
-        if (vK < .5) { a = smoothstep(.5, .0, length(p)); a = a * a; gl_FragColor = pmA(vec3(1., .88, .62) * a * vA * 1.1); return; }
+        if (vK < .5) { a = smoothstep(.5, .0, length(p)); a = a * a; gl_FragColor = pmA(vec3(1., .68, .24) * a * vA * 1.1); return; }
         if (vK < 1.5) { a = smoothstep(.5, .15, length(p)); gl_FragColor = pmA(vec3(.92, .96, 1.) * a * vA * .9); return; }
         if (vK < 2.5) { a = smoothstep(.06, .0, abs(p.x)) * smoothstep(.5, .1, abs(p.y)); gl_FragColor = pmA(vec3(1., .9, .72) * a * vA * .75); return; }
         vec2 q = vec2(p.x * cos(vRot) - p.y * sin(vRot), p.x * sin(vRot) + p.y * cos(vRot));

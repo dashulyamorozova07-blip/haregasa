@@ -57,7 +57,7 @@
     function real() {
       const B = window.HBD, S = window.HS;
       const hg = B && B.hg ? B.hg.ok / B.hg.N : 0, sq = B && B.seq ? B.seq.ok / B.seq.N : 0;
-      const girl = S && S.girl && S.girl.ready ? 1 : 0;
+      const girl = (S && S.girl && S.girl.ready) || (performance.now() - t0 > 16000 && loadOk) ? 1 : 0; // не зависаем, если модель девушки долго грузится
       return .08 * fontsOk + .12 * loadOk + .3 * hg + .15 * sq + .35 * girl;
     }
     const sm = v => { v = Math.min(1, Math.max(0, v)); return v * v * (3 - 2 * v); };
